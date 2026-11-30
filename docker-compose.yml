@@ -1,0 +1,13 @@
+services:
+  agy-gemini-gateway:
+    build: .
+    image: agy-gemini-gateway:latest
+    container_name: agy-gemini-gateway
+    restart: unless-stopped
+    ports:
+      # Publish to localhost by default. To expose the gateway to other LAN
+      # devices, bind a specific private address, e.g. "192.0.2.10:8787:8787".
+      # If the gateway holds the upstream key (mode B), also set server.auth_token.
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - ./config.json:/config/config.json:ro
