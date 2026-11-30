@@ -28,7 +28,9 @@ cp config.example.json config.json
   "upstream": {
     "base_url": "https://upstream.example",
     "api_key": "",
-    "timeout_seconds": 300
+    "timeout_seconds": 300,
+    "compress_requests": false,
+    "compress_min_bytes": 1048576
   }
 }
 ```
@@ -42,6 +44,8 @@ cp config.example.json config.json
 | `upstream.base_url` | Upstream address; replaces `GOOGLE_GEMINI_BASE_URL` |
 | `upstream.api_key` | Optional. When empty, the client-provided key is forwarded upstream; when set, it is always used for upstream calls |
 | `upstream.timeout_seconds` | Upstream non-streaming request timeout, default `300` |
+| `upstream.compress_requests` | Optional. Gzip request bodies before sending them upstream; disabled by default |
+| `upstream.compress_min_bytes` | Minimum decoded body size to compress, default `1048576` (1 MiB) |
 
 ### Two authentication modes
 
@@ -154,6 +158,10 @@ instead. If the upstream key is exactly the value you want clients to use, set
   etc.) are passed through unchanged.
 - Supports chunked request bodies, gzip/deflate request compression, and gzip
   responses.
+- Request bodies are decoded before inspection, and the client's
+  `Content-Encoding` is never forwarded upstream.
+- With `upstream.compress_requests` enabled, decoded bodies of at least
+  `compress_min_bytes` are gzipped and sent with `Content-Encoding: gzip`.
 - Non-2xx upstream responses are relayed unchanged; JSON arrays from the
   upstream are split into individual SSE events.
 - If the upstream already returns SSE, signatures are normalized and the stream
@@ -209,6 +217,9 @@ upstream unchanged.
 - The default `300` second upstream timeout matches typical edge limits
   (Cloudflare returns 524 after about five minutes); raise it only if your
   upstream legitimately needs longer non-streaming generations.
+- `upstream.compress_requests` is off by default because not every
+  Gemini-compatible gateway accepts gzip request bodies; verify the upstream
+  before enabling it.
 - Never expose an unauthenticated gateway port to the public internet.
 
 ## License

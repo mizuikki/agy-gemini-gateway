@@ -67,6 +67,8 @@ class Config:
         timeout: float,
         auth_token: str,
         timezone: ZoneInfo,
+        compress_requests: bool,
+        compress_min_bytes: int,
     ):
         self.host = host
         self.port = port
@@ -75,6 +77,8 @@ class Config:
         self.timeout = timeout
         self.auth_token = auth_token
         self.timezone = timezone
+        self.compress_requests = compress_requests
+        self.compress_min_bytes = compress_min_bytes
 
 
 def load_config(path: str, args) -> Config:
@@ -119,6 +123,20 @@ def load_config(path: str, args) -> Config:
     except (ZoneInfoNotFoundError, ValueError) as exc:
         raise SystemExit(f"invalid server.timezone: {timezone_name}") from exc
 
+    compress_requests = upstream.get(
+        "compress_requests", data.get("compress_requests", False)
+    )
+    if not isinstance(compress_requests, bool):
+        raise SystemExit("upstream.compress_requests must be true or false")
+    try:
+        compress_min_bytes = int(
+            upstream.get("compress_min_bytes", data.get("compress_min_bytes", 1048576))
+        )
+    except (TypeError, ValueError) as exc:
+        raise SystemExit("upstream.compress_min_bytes must be an integer") from exc
+    if compress_min_bytes < 0:
+        raise SystemExit("upstream.compress_min_bytes must be >= 0")
+
     config = Config(
         host=args.host or server.get("host") or "0.0.0.0",
         port=args.port or server.get("port") or 8787,
@@ -127,6 +145,8 @@ def load_config(path: str, args) -> Config:
         timeout=float(timeout),
         auth_token=str(auth_token).strip(),
         timezone=timezone,
+        compress_requests=compress_requests,
+        compress_min_bytes=compress_min_bytes,
     )
     if not config.upstream_base_url:
         raise SystemExit("upstream.base_url must not be empty")
@@ -419,23 +439,36 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------- upstream
 
-    def _upstream_headers(self) -> dict:
+    def _upstream_headers(self, content_encoding: str | None = None) -> dict:
         cfg = self.config
         headers = {}
         for key, value in self.headers.items():
             low = key.lower()
             if low in HOP_BY_HOP:
                 continue
+            # The body has already been decoded, so never copy the client's
+            # Content-Encoding. It is set explicitly below if we re-compress.
+            if low == "content-encoding":
+                continue
             # When an upstream key is configured, do not forward client auth headers.
             if cfg.api_key and low in ("x-goog-api-key", "authorization"):
                 continue
             headers[key] = value
+        if content_encoding:
+            headers["Content-Encoding"] = content_encoding
         if cfg.api_key:
             headers["x-goog-api-key"] = cfg.api_key
         headers["Accept-Encoding"] = "identity"
         return headers
 
-    def _call_upstream(self, method: str, url: str, body: bytes, timeout: float):
+    def _call_upstream(
+        self,
+        method: str,
+        url: str,
+        body: bytes,
+        timeout: float,
+        content_encoding: str | None = None,
+    ):
         u = urlsplit(url)
         if u.scheme not in ("http", "https") or not u.hostname:
             raise BadRequest("invalid upstream URL")
@@ -444,7 +477,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
         target = urlunsplit(("", "", u.path or "/", u.query, ""))
         try:
             send_body = body if (body or method in ("POST", "PUT", "PATCH")) else None
-            conn.request(method, target, body=send_body, headers=self._upstream_headers())
+            conn.request(
+                method,
+                target,
+                body=send_body,
+                headers=self._upstream_headers(content_encoding),
+            )
             resp = conn.getresponse()
             raw = resp.read()
             status = resp.status
@@ -570,9 +608,20 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 path = path.replace(STREAM_MARK, ":generateContent")
                 mode = "converted-stream"
 
+            content_encoding = None
+            if (
+                cfg.compress_requests
+                and body
+                and len(body) >= cfg.compress_min_bytes
+            ):
+                original_size = len(body)
+                body = gzip.compress(body, compresslevel=6)
+                content_encoding = "gzip"
+                mode = f"{mode},gzip:{original_size}->{len(body)}"
+
             url = join_upstream(cfg.upstream_base_url, path, query)
             status, ctype, raw = self._call_upstream(
-                self.command, url, body, cfg.timeout
+                self.command, url, body, cfg.timeout, content_encoding
             )
 
             if is_stream and 200 <= status < 300:
@@ -664,7 +713,8 @@ def main() -> int:
         f"(config: {config_path or 'defaults'}; upstream: configured; "
         f"upstream key: {'set in config' if config.api_key else 'client-provided'}; "
         f"auth: {'on' if config.auth_token else 'off'}; "
-        f"timezone: {config.timezone.key})",
+        f"timezone: {config.timezone.key}; "
+        f"compress: {'on >= ' + str(config.compress_min_bytes) + 'B' if config.compress_requests else 'off'})",
         file=sys.stderr,
         flush=True,
     )
