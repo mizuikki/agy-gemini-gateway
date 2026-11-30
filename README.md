@@ -204,3 +204,7 @@ upstream unchanged.
 - The upstream must support `:generateContent`; `finishReason`, `usageMetadata`,
   tool calls, and other fields are preserved as-is.
 - Never expose an unauthenticated gateway port to the public internet.
+
+## License
+
+[MIT](LICENSE) © 2026 mizuikki
