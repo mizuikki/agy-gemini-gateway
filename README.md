@@ -22,7 +22,8 @@ cp config.example.json config.json
   "server": {
     "host": "0.0.0.0",
     "port": 8787,
-    "auth_token": ""
+    "auth_token": "",
+    "timezone": "America/Los_Angeles"
   },
   "upstream": {
     "base_url": "https://upstream.example",
@@ -37,6 +38,7 @@ cp config.example.json config.json
 | `server.host` | Listen address; use `0.0.0.0` in containers, `127.0.0.1` for local-only use |
 | `server.port` | Listen port, default `8787` |
 | `server.auth_token` | Optional. When non-empty, validates inbound `x-goog-api-key` / `Authorization: Bearer` / `?key=`; only used in "gateway holds the key" mode |
+| `server.timezone` | IANA timezone used for log timestamps, default `UTC`. Logs are RFC 3339 with an explicit offset; UTC renders as `Z` |
 | `upstream.base_url` | Upstream address; replaces `GOOGLE_GEMINI_BASE_URL` |
 | `upstream.api_key` | Optional. When empty, the client-provided key is forwarded upstream; when set, it is always used for upstream calls |
 | `upstream.timeout_seconds` | Upstream non-streaming request timeout, default `600` |
@@ -98,6 +100,8 @@ docker compose logs -f
   `chown 10001:10001 config.json && chmod 600 config.json`.
 - The container runs as a non-root user (uid 10001) with the config mounted
   read-only.
+- `zoneinfo` uses the system tzdata present in the base image, so any IANA
+  value in `server.timezone` resolves; the container clock itself remains UTC.
 - Health check: `GET /healthz` returns `{"status":"ok"}`.
 
 Equivalent manual build/run:
@@ -156,6 +160,14 @@ instead. If the upstream key is exactly the value you want clients to use, set
   is passed through.
 - The server only listens on the configured address; `GET /healthz` does not
   call the upstream and requires no authentication.
+
+## Log timestamps
+
+Every request line starts with an RFC 3339 timestamp carrying an explicit
+offset, for example `2026-11-30T03:46:45Z` (UTC) or
+`2026-11-30T11:46:45+08:00` (`Asia/Shanghai`). `server.timezone` selects the
+zone, and the default `UTC` renders as `Z`. Docker's own log prefix stays in
+UTC, so use the gateway line when comparing local times.
 
 ## thoughtSignature compatibility
 

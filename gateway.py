@@ -28,10 +28,12 @@ import os
 import sys
 import time
 import zlib
+from datetime import datetime
 from http.client import HTTPConnection, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import BaseRequestHandler
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 STREAM_MARK = ":streamGenerateContent"
 DEFAULT_UPSTREAM = "https://generativelanguage.googleapis.com"
@@ -64,6 +66,7 @@ class Config:
         api_key: str,
         timeout: float,
         auth_token: str,
+        timezone: ZoneInfo,
     ):
         self.host = host
         self.port = port
@@ -71,6 +74,7 @@ class Config:
         self.api_key = api_key
         self.timeout = timeout
         self.auth_token = auth_token
+        self.timezone = timezone
 
 
 def load_config(path: str, args) -> Config:
@@ -107,6 +111,13 @@ def load_config(path: str, args) -> Config:
     )
     timeout = args.timeout or upstream.get("timeout_seconds") or 600.0
     auth_token = server.get("auth_token") or data.get("auth_token") or ""
+    timezone_name = str(
+        server.get("timezone") or data.get("timezone") or "UTC"
+    ).strip() or "UTC"
+    try:
+        timezone = ZoneInfo(timezone_name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise SystemExit(f"invalid server.timezone: {timezone_name}") from exc
 
     config = Config(
         host=args.host or server.get("host") or "0.0.0.0",
@@ -115,6 +126,7 @@ def load_config(path: str, args) -> Config:
         api_key=str(api_key).strip(),
         timeout=float(timeout),
         auth_token=str(auth_token).strip(),
+        timezone=timezone,
     )
     if not config.upstream_base_url:
         raise SystemExit("upstream.base_url must not be empty")
@@ -159,6 +171,14 @@ def strip_query(query: str, names) -> str:
 
 def strip_alt(query: str) -> str:
     return strip_query(query, {"alt"})
+
+
+def format_timestamp(moment: datetime) -> str:
+    """Render an aware datetime as RFC 3339, using ``Z`` for UTC."""
+    text = moment.isoformat(timespec="seconds")
+    if text.endswith("+00:00"):
+        return text[:-6] + "Z"
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -565,7 +585,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             elapsed = time.time() - started
             # Log only method/path/status; never log the query string, headers, or body.
             print(
-                f"{time.strftime('%H:%M:%S')} {self.command} {log_path} "
+                f"{format_timestamp(datetime.now(self.config.timezone))} "
+                f"{self.command} {log_path} "
                 f"-> {status} [{mode}] {elapsed:.2f}s",
                 file=sys.stderr,
                 flush=True,
@@ -621,7 +642,8 @@ def main() -> int:
         f"agy-gemini-gateway listening on http://{config.host}:{config.port} "
         f"(config: {config_path or 'defaults'}; upstream: configured; "
         f"upstream key: {'set in config' if config.api_key else 'client-provided'}; "
-        f"auth: {'on' if config.auth_token else 'off'})",
+        f"auth: {'on' if config.auth_token else 'off'}; "
+        f"timezone: {config.timezone.key})",
         file=sys.stderr,
         flush=True,
     )
