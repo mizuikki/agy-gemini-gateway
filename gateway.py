@@ -30,6 +30,7 @@ import time
 import zlib
 from http.client import HTTPConnection, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import BaseRequestHandler
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 STREAM_MARK = ":streamGenerateContent"
@@ -119,6 +120,20 @@ def load_config(path: str, args) -> Config:
         raise SystemExit("upstream.base_url must not be empty")
     return config
 
+
+class GatewayServer(ThreadingHTTPServer):
+    """Threaded HTTP server that carries the gateway configuration."""
+
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        handler_class: type[BaseRequestHandler],
+        config: Config,
+    ) -> None:
+        super().__init__(server_address, handler_class)
+        self.config = config
 
 
 def join_upstream(base: str, path: str, query: str) -> str:
@@ -235,8 +250,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def version_string(self) -> str:
         return self.server_version
 
+    @property
+    def config(self) -> Config:
+        server = self.server
+        assert isinstance(server, GatewayServer), "GatewayHandler requires GatewayServer"
+        return server.config
+
     # Suppress the default access log (it contains the full path/query).
-    def log_message(self, fmt, *args):  # noqa: N802
+    def log_message(self, format: str, *args) -> None:  # noqa: N802, A002
         return
 
     def do_GET(self):  # noqa: N802
@@ -269,7 +290,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def _authorized(self, query: str) -> bool:
         """Optional inbound auth: when auth_token is set, check x-goog-api-key / Bearer / ?key=."""
-        expected = self.server.config.auth_token
+        expected = self.config.auth_token
         if not expected:
             return True
         expected_bytes = expected.encode("utf-8")
@@ -369,7 +390,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------- upstream
 
     def _upstream_headers(self) -> dict:
-        cfg = self.server.config
+        cfg = self.config
         headers = {}
         for key, value in self.headers.items():
             low = key.lower()
@@ -494,7 +515,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         status = 502
         mode = "passthrough"
         try:
-            cfg = self.server.config
+            cfg = self.config
             body = self._read_body()
             if not self._authorized(query):
                 status = 401
@@ -594,9 +615,7 @@ def main() -> int:
             flush=True,
         )
 
-    server = ThreadingHTTPServer((config.host, config.port), GatewayHandler)
-    server.daemon_threads = True
-    server.config = config
+    server = GatewayServer((config.host, config.port), GatewayHandler, config)
 
     print(
         f"agy-gemini-gateway listening on http://{config.host}:{config.port} "
