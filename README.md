@@ -28,7 +28,7 @@ cp config.example.json config.json
   "upstream": {
     "base_url": "https://upstream.example",
     "api_key": "",
-    "timeout_seconds": 600
+    "timeout_seconds": 300
   }
 }
 ```
@@ -41,7 +41,7 @@ cp config.example.json config.json
 | `server.timezone` | IANA timezone used for log timestamps, default `UTC`. Logs are RFC 3339 with an explicit offset; UTC renders as `Z` |
 | `upstream.base_url` | Upstream address; replaces `GOOGLE_GEMINI_BASE_URL` |
 | `upstream.api_key` | Optional. When empty, the client-provided key is forwarded upstream; when set, it is always used for upstream calls |
-| `upstream.timeout_seconds` | Upstream non-streaming request timeout, default `600` |
+| `upstream.timeout_seconds` | Upstream non-streaming request timeout, default `300` |
 
 ### Two authentication modes
 
@@ -160,6 +160,9 @@ instead. If the upstream key is exactly the value you want clients to use, set
   is passed through.
 - The server only listens on the configured address; `GET /healthz` does not
   call the upstream and requires no authentication.
+- If the client disconnects while the upstream call is in flight, the gateway
+  stops writing, closes the connection, and logs the request as
+  `499 [client-disconnected]` without a traceback.
 
 ## Log timestamps
 
@@ -203,6 +206,9 @@ upstream unchanged.
 - Only `POST :streamGenerateContent` is converted.
 - The upstream must support `:generateContent`; `finishReason`, `usageMetadata`,
   tool calls, and other fields are preserved as-is.
+- The default `300` second upstream timeout matches typical edge limits
+  (Cloudflare returns 524 after about five minutes); raise it only if your
+  upstream legitimately needs longer non-streaming generations.
 - Never expose an unauthenticated gateway port to the public internet.
 
 ## License

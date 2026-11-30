@@ -8,6 +8,6 @@
   "upstream": {
     "base_url": "https://upstream.example",
     "api_key": "",
-    "timeout_seconds": 600
+    "timeout_seconds": 300
   }
 }

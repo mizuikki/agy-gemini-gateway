@@ -109,7 +109,7 @@ def load_config(path: str, args) -> Config:
         or data.get("GEMINI_API_KEY")
         or ""
     )
-    timeout = args.timeout or upstream.get("timeout_seconds") or 600.0
+    timeout = args.timeout or upstream.get("timeout_seconds") or 300.0
     auth_token = server.get("auth_token") or data.get("auth_token") or ""
     timezone_name = str(
         server.get("timezone") or data.get("timezone") or "UTC"
@@ -146,6 +146,15 @@ class GatewayServer(ThreadingHTTPServer):
     ) -> None:
         super().__init__(server_address, handler_class)
         self.config = config
+
+    def handle_error(self, request, client_address) -> None:
+        # Client cancellations are normal; do not print a traceback for them.
+        exc = sys.exc_info()[1]
+        if isinstance(
+            exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+        ):
+            return
+        super().handle_error(request, client_address)
 
 
 def join_upstream(base: str, path: str, query: str) -> str:
@@ -266,6 +275,7 @@ class BadRequest(Exception):
 class GatewayHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "agy-gemini-gateway/1.0"
+    client_disconnected = False
 
     def version_string(self) -> str:
         return self.server_version
@@ -454,17 +464,24 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     # --------------------------------------------------------------- reply
 
-    def _send(self, status: int, ctype: str, payload: bytes, extra=None):
-        self.send_response(status)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(payload)))
-        if extra:
-            for k, v in extra.items():
-                self.send_header(k, v)
-        self.end_headers()
-        if self.command != "HEAD" and payload:
-            self.wfile.write(payload)
-            self.wfile.flush()
+    def _send(self, status: int, ctype: str, payload: bytes, extra=None) -> bool:
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(payload)))
+            if extra:
+                for k, v in extra.items():
+                    self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD" and payload:
+                self.wfile.write(payload)
+                self.wfile.flush()
+            return True
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # The client (agy) went away; stop writing and let the caller log it.
+            self.client_disconnected = True
+            self.close_connection = True
+            return False
 
     def _send_error_json(self, status: int, message: str):
         body = json.dumps(
@@ -529,6 +546,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def _proxy(self):
         started = time.time()
+        self.client_disconnected = False
         path, _, query = self.path.partition("?")
         log_path = path
         is_stream = self.command.upper() == "POST" and STREAM_MARK in path
@@ -583,6 +601,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             print(f"gateway error: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         finally:
             elapsed = time.time() - started
+            if self.client_disconnected:
+                status = 499
+                mode = f"{mode},client-disconnected"
             # Log only method/path/status; never log the query string, headers, or body.
             print(
                 f"{format_timestamp(datetime.now(self.config.timezone))} "
